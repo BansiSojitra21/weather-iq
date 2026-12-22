@@ -132,6 +132,9 @@ export function ForecastPage() {
   const sourceDate = selected
     ? new Intl.DateTimeFormat("en-GB", { timeZone, day: "2-digit", month: "short" }).format(new Date(selected.issued_at))
     : "Unavailable";
+  const issuedAtLabel = selected
+    ? new Intl.DateTimeFormat("en-GB", { timeZone, timeZoneName: "short" }).format(new Date(selected.issued_at))
+    : "Unavailable";
   const dailyOutlook = targetDay
     ? weather.data?.daily.find((item) => dateKeyInTimeZone(item.valid_at, timeZone) === targetDay)
     : undefined;
@@ -356,7 +359,7 @@ export function ForecastPage() {
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h2 className="font-semibold">Rain outlook · next 7 days</h2>
-                  <p className="mt-1 text-xs text-muted-foreground">Daily forecast for {new Intl.DateTimeFormat("en-GB", { timeZone, timeZoneName: "short" }).format(new Date())}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Forecast issued {issuedAtLabel}</p>
                 </div>
                 <Badge tone="accent">Forecast</Badge>
               </div>
