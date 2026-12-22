@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { startTransition, useEffect, useState } from "react";
 import { BarSeriesChart, chartColors, LineSeriesChart } from "@/components/charts";
 import { useDashboard } from "@/components/dashboard-context";
 import { StatePanel } from "@/components/states";
@@ -24,12 +24,18 @@ const FIELD_LABELS: Record<string, string> = {
 
 export function AnalyticsPage() {
   const { locationId, locations, units, timeZone } = useDashboard();
-  const initial = defaultRange();
-  const [start, setStart] = useState(initial.start);
-  const [end, setEnd] = useState(initial.end);
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  useEffect(() => {
+    startTransition(() => {
+      const initial = defaultRange();
+      setStart(initial.start);
+      setEnd(initial.end);
+    });
+  }, []);
   const [variable, setVariable] = useState<(typeof VARIABLES)[number]>("temperature");
   const [compareId, setCompareId] = useState("");
-  const enabled = locationId != null;
+  const enabled = locationId != null && start !== "" && end !== "";
   const trends = useQuery({
     queryKey: ["trends", locationId, start, end, variable, compareId, units],
     enabled,
