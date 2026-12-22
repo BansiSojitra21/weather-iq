@@ -5,7 +5,7 @@ import { Bell, BellOff, ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Badge, Button } from "@/components/ui";
 import { useDashboard } from "@/components/dashboard-context";
-import { api } from "@/lib/api";
+import { alertListQueryKey, fetchAlertList } from "@/lib/alerts";
 import {
   getNotificationPermission,
   NOTIFICATION_PERMISSION_EVENT,
@@ -14,9 +14,8 @@ import {
   updateNotificationPreference,
 } from "@/lib/notification-preferences";
 import { formatWhen } from "@/lib/format";
-import type { AlertItem, Location } from "@/lib/types";
+import type { Location } from "@/lib/types";
 
-type AlertList = { items: AlertItem[]; total: number; page: number; page_size: number };
 const NOTIFICATIONS_KEY = "weatheriq.alert-notifications";
 const DEFAULT_NOTIFICATION_SEVERITIES = ["low", "moderate", "high", "critical"];
 const SEVERITIES_KEY = "weatheriq.alert-notification-severities";
@@ -67,8 +66,8 @@ export function AlertNotificationWatcher() {
   const notificationsActive = enabled && permission === "granted";
   const seenAlertIds = useRef(new Map<number, Set<number>>());
   const notificationQuery = useQuery({
-    queryKey: ["alerts", "browser-notifications", locationId],
-    queryFn: () => api<AlertList>(`alerts?page=1&page_size=20&location_id=${locationId}`),
+    queryKey: alertListQueryKey(locationId),
+    queryFn: () => fetchAlertList(locationId),
     enabled: notificationsActive && locationId != null,
     refetchInterval: notificationsActive && locationId != null ? 30_000 : false,
     refetchIntervalInBackground: false,
@@ -129,8 +128,8 @@ export function NotificationCenter({ locations, locationId }: { locations: Locat
   );
   const notificationsActive = enabled && permission === "granted";
   const alertsQuery = useQuery({
-    queryKey: ["alerts", "notification-center", locationId],
-    queryFn: () => api<AlertList>(`alerts?page=1&page_size=5&location_id=${locationId}`),
+    queryKey: alertListQueryKey(locationId),
+    queryFn: () => fetchAlertList(locationId),
     enabled: open && locationId != null,
     refetchInterval: open ? 30_000 : false,
   });
@@ -238,7 +237,7 @@ export function NotificationCenter({ locations, locationId }: { locations: Locat
               <p className="mt-3 text-xs text-muted-foreground">No alerts recorded yet.</p>
             ) : null}
             <div className="mt-2 max-h-64 divide-y divide-border overflow-y-auto">
-              {alertsQuery.data?.items.map((alert) => {
+              {alertsQuery.data?.items.slice(0, 5).map((alert) => {
                 const zone = locations.find((location) => location.id === alert.location_id)?.timezone ?? "UTC";
                 return (
                   <a key={alert.id} href="#alert-history" onClick={() => setOpen(false)} className="block py-2.5 hover:text-accent">
