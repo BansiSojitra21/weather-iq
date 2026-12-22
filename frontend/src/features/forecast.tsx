@@ -1,7 +1,7 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, CloudSun, Droplets, Gauge, ThermometerSun } from "lucide-react";
 import { useDashboard } from "@/components/dashboard-context";
 import { StatePanel } from "@/components/states";
@@ -78,8 +78,18 @@ function MetricCard({
 
 export function ForecastPage() {
   const { locationId, units, timeZone } = useDashboard();
+  const queryClient = useQueryClient();
   const [horizon, setHorizon] = useState<number>(1);
   const tempCacheKey = `weatheriq.cache.predict-temperature.${locationId}.${units}`;
+  useEffect(() => {
+    if (locationId == null) return;
+    const queryKey = ["predict-temperature", locationId, units] as const;
+    if (queryClient.getQueryData(queryKey) !== undefined) return;
+    try {
+      const stored = window.localStorage.getItem(tempCacheKey);
+      if (stored) queryClient.setQueryData(queryKey, JSON.parse(stored) as TemperatureResponse);
+    } catch {}
+  }, [locationId, queryClient, tempCacheKey, units]);
   const temperature = useQuery({
     queryKey: ["predict-temperature", locationId, units],
     enabled: locationId != null,
@@ -94,14 +104,6 @@ export function ForecastPage() {
         }
       } catch {}
       return res;
-    },
-    initialData: () => {
-      if (typeof window === "undefined" || !locationId) return undefined;
-      try {
-        const stored = window.localStorage.getItem(tempCacheKey);
-        if (stored) return JSON.parse(stored) as TemperatureResponse;
-      } catch {}
-      return undefined;
     },
   });
   const weather = useQuery({
