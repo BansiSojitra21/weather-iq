@@ -1,6 +1,7 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { chartColors, LineSeriesChart } from "@/components/charts";
 import { useDashboard } from "@/components/dashboard-context";
 import { StatePanel, WeatherLoader } from "@/components/states";
@@ -62,7 +63,17 @@ function Metric({
 
 export function OverviewPage() {
   const { locationId, units, timeZone, location } = useDashboard();
+  const queryClient = useQueryClient();
   const cacheKey = `weatheriq.cache.current.${locationId}.${units}`;
+  useEffect(() => {
+    if (locationId == null) return;
+    const queryKey = ["current", locationId, units] as const;
+    if (queryClient.getQueryData(queryKey) !== undefined) return;
+    try {
+      const stored = window.localStorage.getItem(cacheKey);
+      if (stored) queryClient.setQueryData(queryKey, JSON.parse(stored) as CurrentResponse);
+    } catch {}
+  }, [cacheKey, locationId, queryClient, units]);
   const needsRefresh = (current: CurrentResponse | undefined) => {
     if (!current?.freshness.retrieved_at) return true;
     const retrievedDate = dateKeyInTimeZone(current.freshness.retrieved_at, timeZone);
@@ -80,14 +91,6 @@ export function OverviewPage() {
         }
       } catch {}
       return res;
-    },
-    initialData: () => {
-      if (typeof window === "undefined" || !locationId) return undefined;
-      try {
-        const stored = window.localStorage.getItem(cacheKey);
-        if (stored) return JSON.parse(stored) as CurrentResponse;
-      } catch {}
-      return undefined;
     },
     staleTime: 0,
     refetchInterval: (query) => {
