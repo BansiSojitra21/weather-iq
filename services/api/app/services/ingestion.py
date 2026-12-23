@@ -188,6 +188,12 @@ def ingest_location(
 ) -> dict:
     settings = get_settings()
     selected = kinds or {"history", "hourly", "current", "forecast", "previous_runs"}
+    if selected & {"current", "forecast"}:
+        _, needs_refresh = current_snapshot_state(session, location)
+        if not needs_refresh:
+            logger.info("ingestion_skipped_fresh location_id=%s", location.id)
+            summary = {"location_id": location.id, "records": 0, "kinds": {"skipped": "fresh_snapshot"}}
+            return summary
     history_days = history_days or settings.history_days
     hourly_days = hourly_days or settings.hourly_days
     previous_days = previous_days or settings.previous_run_days

@@ -7,8 +7,8 @@ import { useDashboard } from "@/components/dashboard-context";
 import { StatePanel } from "@/components/states";
 import { Badge, Button, Card, Input, Select } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { alertListQueryKey, fetchAlertList } from "@/lib/alerts";
 import { formatNumber, formatWhen } from "@/lib/format";
-import type { AlertItem } from "@/lib/types";
 
 type RiskFactor = {
   score: number;
@@ -54,7 +54,6 @@ type AlertRule = {
 };
 
 type AlertRuleInput = Omit<AlertRule, "id">;
-type AlertList = { items: AlertItem[]; total: number; page: number; page_size: number };
 type AlertRuleList = { items: AlertRule[] };
 type CreateRuleMutationInput = {
   body: AlertRuleInput;
@@ -179,8 +178,8 @@ export function WeatherIntelligencePage() {
     queryFn: () => api<RiskOverview>("risk/overview"),
   });
   const alertQuery = useQuery({
-    queryKey: ["alerts", locationId, alertPage],
-    queryFn: () => api<AlertList>(`alerts?page=${alertPage}&page_size=20&location_id=${locationId}`),
+    queryKey: alertListQueryKey(locationId, alertPage),
+    queryFn: () => fetchAlertList(locationId, alertPage),
     enabled: locationId != null,
   });
   const rulesQuery = useQuery({
