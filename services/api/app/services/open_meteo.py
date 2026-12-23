@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import random
 import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urlencode, urlsplit
 
 import httpx
@@ -77,6 +79,8 @@ PREVIOUS_HOURLY = [
 ]
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 MAX_RETRY_ATTEMPTS = 4
+_IN_FLIGHT_LOCKS: dict[str, Lock] = {}
+_IN_FLIGHT_LOCKS_GUARD = Lock()
 
 
 def _retry_delay(retry_after: str | None, attempt: int, status_code: int) -> float:
@@ -92,8 +96,10 @@ def _retry_delay(retry_after: str | None, attempt: int, status_code: int) -> flo
             except (TypeError, ValueError, OverflowError):
                 pass
     if status_code == 429:
-        return min(60.0, 10.0 * (2**attempt))
-    return min(8.0, 0.5 * (2**attempt))
+        base = min(60.0, 10.0 * (2**attempt))
+    else:
+        base = min(8.0, 0.5 * (2**attempt))
+    return base + random.uniform(0.0, min(2.0, base * 0.2))
 
 
 def _forecast_proxy_headers(url: str) -> dict[str, str]:
@@ -144,6 +150,17 @@ def _read_cache(url: str, ttl: timedelta) -> dict | None:
     return payload["body"]
 
 
+def _read_stale_cache(url: str) -> dict | None:
+    path = _cache_path(url)
+    if not path.exists():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return payload["body"]
+    except (OSError, json.JSONDecodeError, KeyError, ValueError):
+        return None
+
+
 def _write_cache(url: str, body: dict) -> None:
     path = _cache_path(url)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -157,48 +174,58 @@ def fetch_json(url: str, *, ttl: timedelta, client: httpx.Client | None = None) 
     cached = _read_cache(url, ttl)
     if cached is not None:
         return cached
-    settings = get_settings()
-    owns_client = client is None
-    http = client or httpx.Client(timeout=settings.request_timeout_seconds)
-    last_error: Exception | None = None
-    try:
-        for attempt in range(MAX_RETRY_ATTEMPTS):
-            try:
-                response = http.get(url, headers=_forecast_proxy_headers(url))
-            except (httpx.TimeoutException, httpx.TransportError) as exc:
-                last_error = exc
-                delay = min(8.0, 0.5 * (2**attempt))
-                logger.warning("open_meteo_retry attempt=%s error=%s", attempt + 1, exc)
-                if attempt < MAX_RETRY_ATTEMPTS - 1:
-                    time.sleep(delay)
-                continue
-            if response.status_code in RETRY_STATUSES:
-                retry_after = response.headers.get("Retry-After")
-                delay = _retry_delay(retry_after, attempt, response.status_code)
-                logger.warning(
-                    "open_meteo_retry attempt=%s status=%s delay_seconds=%s",
-                    attempt + 1,
-                    response.status_code,
-                    delay,
-                )
-                last_error = httpx.HTTPStatusError(
-                    f"HTTP {response.status_code}",
-                    request=response.request,
-                    response=response,
-                )
-                if attempt < MAX_RETRY_ATTEMPTS - 1:
-                    time.sleep(delay)
-                continue
-            response.raise_for_status()
-            body = response.json()
-            if body.get("error"):
-                raise RuntimeError(body.get("reason") or "The weather service returned an error.")
-            _write_cache(url, body)
-            return body
-    finally:
-        if owns_client:
-            http.close()
-    raise RuntimeError(f"Weather data request failed after retries: {last_error}")
+    with _IN_FLIGHT_LOCKS_GUARD:
+        in_flight = _IN_FLIGHT_LOCKS.setdefault(url, Lock())
+    with in_flight:
+        cached = _read_cache(url, ttl)
+        if cached is not None:
+            return cached
+        settings = get_settings()
+        owns_client = client is None
+        http = client or httpx.Client(timeout=settings.request_timeout_seconds)
+        last_error: Exception | None = None
+        try:
+            for attempt in range(MAX_RETRY_ATTEMPTS):
+                try:
+                    response = http.get(url, headers=_forecast_proxy_headers(url))
+                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                    last_error = exc
+                    delay = min(8.0, 0.5 * (2**attempt))
+                    logger.warning("open_meteo_retry attempt=%s error=%s", attempt + 1, exc)
+                    if attempt < MAX_RETRY_ATTEMPTS - 1:
+                        time.sleep(delay)
+                    continue
+                if response.status_code in RETRY_STATUSES:
+                    retry_after = response.headers.get("Retry-After")
+                    delay = _retry_delay(retry_after, attempt, response.status_code)
+                    logger.warning(
+                        "open_meteo_retry attempt=%s status=%s delay_seconds=%s",
+                        attempt + 1,
+                        response.status_code,
+                        delay,
+                    )
+                    last_error = httpx.HTTPStatusError(
+                        f"HTTP {response.status_code}",
+                        request=response.request,
+                        response=response,
+                    )
+                    if attempt < MAX_RETRY_ATTEMPTS - 1:
+                        time.sleep(delay)
+                    continue
+                response.raise_for_status()
+                body = response.json()
+                if body.get("error"):
+                    raise RuntimeError(body.get("reason") or "The weather service returned an error.")
+                _write_cache(url, body)
+                return body
+        finally:
+            if owns_client:
+                http.close()
+        stale = _read_stale_cache(url)
+        if stale is not None:
+            logger.warning("open_meteo_stale_cache_used url=%s error=%s", url.split("?", 1)[0], last_error)
+            return stale
+        raise RuntimeError(f"Weather data request failed after retries: {last_error}")
 
 
 def _query(base: str, params: dict) -> str:

@@ -7,7 +7,7 @@ import { useDashboard } from "@/components/dashboard-context";
 import { StatePanel, WeatherLoader } from "@/components/states";
 import { Badge, Card } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
-import { dateKeyInTimeZone, daylightDetails, formatNumber, formatWhen } from "@/lib/format";
+import { daylightDetails, formatNumber, formatWhen } from "@/lib/format";
 
 type CurrentResponse = {
   observation: null | {
@@ -74,12 +74,6 @@ export function OverviewPage() {
       if (stored) queryClient.setQueryData(queryKey, JSON.parse(stored) as CurrentResponse);
     } catch {}
   }, [cacheKey, locationId, queryClient, units]);
-  const needsRefresh = (current: CurrentResponse | undefined) => {
-    if (!current?.freshness.retrieved_at) return true;
-    const retrievedDate = dateKeyInTimeZone(current.freshness.retrieved_at, timeZone);
-    const today = dateKeyInTimeZone(new Date().toISOString(), timeZone);
-    return current.freshness.stale === true || (retrievedDate !== null && today !== null && retrievedDate < today);
-  };
   const query = useQuery({
     queryKey: ["current", locationId, units],
     enabled: locationId != null,
@@ -92,12 +86,8 @@ export function OverviewPage() {
       } catch {}
       return res;
     },
-    staleTime: 0,
-    refetchInterval: (query) => {
-      const current = query.state.data;
-      if (!current?.freshness.retrieved_at && !current?.observation) return 5_000;
-      return needsRefresh(current) ? 5 * 60_000 : 30 * 60_000;
-    },
+    staleTime: 15 * 60_000,
+    refetchInterval: 30 * 60_000,
     refetchIntervalInBackground: false,
   });
   if (locationId == null) return <WeatherLoader />;

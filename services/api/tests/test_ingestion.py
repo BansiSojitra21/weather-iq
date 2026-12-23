@@ -66,11 +66,47 @@ def test_fetch_json_uses_exponential_backoff_after_rate_limit(monkeypatch):
             return next(responses)
 
     monkeypatch.setattr("app.services.open_meteo._read_cache", lambda *_args: None)
+    monkeypatch.setattr("app.services.open_meteo.random.uniform", lambda *_args: 0.0)
     monkeypatch.setattr("app.services.open_meteo.time.sleep", delays.append)
 
     with pytest.raises(RuntimeError, match="HTTP 429"):
         fetch_json(url, ttl=timedelta(minutes=30), client=Client())
     assert delays == [10.0, 20.0, 40.0]
+
+
+def test_fetch_json_returns_stale_cache_after_provider_failure(monkeypatch):
+    url = "https://example.test/forecast"
+    stale = {"current": {"temperature_2m": 25}}
+    response = httpx.Response(429, request=httpx.Request("GET", url))
+
+    class Client:
+        def get(self, _url, **_kwargs):
+            return response
+
+    monkeypatch.setattr("app.services.open_meteo._read_cache", lambda *_args: None)
+    monkeypatch.setattr("app.services.open_meteo._read_stale_cache", lambda *_args: stale)
+    monkeypatch.setattr("app.services.open_meteo.random.uniform", lambda *_args: 0.0)
+    monkeypatch.setattr("app.services.open_meteo.time.sleep", lambda *_args: None)
+
+    assert fetch_json(url, ttl=timedelta(minutes=30), client=Client()) == stale
+
+
+def test_fetch_json_does_not_retry_permanent_client_error(monkeypatch):
+    url = "https://example.test/forecast"
+    calls = 0
+
+    class Client:
+        def get(self, _url, **_kwargs):
+            nonlocal calls
+            calls += 1
+            return httpx.Response(404, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr("app.services.open_meteo._read_cache", lambda *_args: None)
+    monkeypatch.setattr("app.services.open_meteo._read_stale_cache", lambda *_args: None)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        fetch_json(url, ttl=timedelta(minutes=30), client=Client())
+    assert calls == 1
 
 
 def test_fetch_json_sends_proxy_key_only_to_configured_forecast_proxy(monkeypatch):
@@ -81,6 +117,7 @@ def test_fetch_json_sends_proxy_key_only_to_configured_forecast_proxy(monkeypatc
     monkeypatch.setattr("app.services.open_meteo.get_settings", lambda: settings)
     monkeypatch.setattr("app.services.open_meteo._read_cache", lambda *_args: None)
     monkeypatch.setattr("app.services.open_meteo._write_cache", lambda *_args: None)
+    monkeypatch.setattr("app.services.open_meteo.random.uniform", lambda *_args: 0.0)
     requests = []
 
     class Client:
