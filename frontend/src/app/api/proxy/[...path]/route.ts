@@ -55,14 +55,17 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     });
     const body = await response.text();
     const cacheControl = `public, max-age=${revalidateSeconds}, s-maxage=${revalidateSeconds}, stale-while-revalidate=86400`;
+    const responseHeaders = new Headers({
+      "content-type": response.headers.get("content-type") || "application/json",
+      "cache-control": cacheable ? cacheControl : "no-store",
+      "cdn-cache-control": cacheable ? cacheControl : "no-store",
+      "vercel-cdn-cache-control": cacheable ? cacheControl : "no-store",
+    });
+    const retryAfter = response.headers.get("retry-after");
+    if (retryAfter) responseHeaders.set("retry-after", retryAfter);
     return new NextResponse(body, {
       status: response.status,
-      headers: {
-        "content-type": response.headers.get("content-type") || "application/json",
-        "cache-control": cacheable ? cacheControl : "no-store",
-        "cdn-cache-control": cacheable ? cacheControl : "no-store",
-        "vercel-cdn-cache-control": cacheable ? cacheControl : "no-store",
-      },
+      headers: responseHeaders,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Backend unavailable";
