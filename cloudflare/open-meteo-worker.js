@@ -1,5 +1,6 @@
 const UPSTREAM = "https://api.open-meteo.com/v1/forecast";
 const AUTH_HEADER = "X-WeatherIQ-Proxy-Key";
+const CACHE_TTL_SECONDS = 30 * 60;
 
 function constantTimeEqual(left, right) {
   if (left.length !== right.length) return false;
@@ -32,7 +33,12 @@ export default {
     upstreamUrl.search = url.search;
     return fetch(upstreamUrl, {
       headers: { Accept: "application/json" },
-      cf: { cacheTtl: 0 },
+      cf: {
+        cacheTtlByStatus: {
+          "200-299": CACHE_TTL_SECONDS,
+          "300-599": -1,
+        },
+      },
     });
   },
 };

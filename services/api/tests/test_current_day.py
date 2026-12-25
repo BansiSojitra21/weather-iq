@@ -1,14 +1,22 @@
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from app.db.models import CurrentCondition, ForecastRun, ForecastValue, Location, WeatherObservation
 from app.services.ingestion import catch_up_daily_history
 from app.services.seed import seed_defaults
 
 
-def test_stale_snapshot_is_returned_while_refresh_runs_in_background(client, database, monkeypatch):
+@pytest.mark.parametrize(
+    ("age_minutes", "state", "warning"),
+    [(45, "refreshing", False), (120, "warning", True), (420, "stale", True)],
+)
+def test_stale_snapshot_is_returned_while_refresh_runs_in_background(
+    age_minutes, state, warning, client, database, monkeypatch
+):
     location = database.query(Location).filter_by(name="Mumbai").one()
-    observed = datetime.now(timezone.utc) - timedelta(minutes=45)
+    observed = datetime.now(timezone.utc) - timedelta(minutes=age_minutes)
     database.add(
         CurrentCondition(
             location_id=location.id,
@@ -27,6 +35,9 @@ def test_stale_snapshot_is_returned_while_refresh_runs_in_background(client, dat
     response = client.get("/api/v1/weather/current", params={"location_id": location.id})
     assert response.status_code == 200
     assert response.json()["observation"]["temperature"] == 31.8
+    assert response.json()["freshness"]["stale"] is (age_minutes > 30)
+    assert response.json()["freshness"]["warning"] is warning
+    assert response.json()["freshness"]["state"] == state
     assert refreshes == [location.id]
     updated = database.query(CurrentCondition).filter_by(location_id=location.id).one()
     assert updated.temperature_c == 31.8

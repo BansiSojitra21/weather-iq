@@ -1,4 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from threading import Event
+from time import sleep
 
 import httpx
 import pytest
@@ -109,7 +112,7 @@ def test_fetch_json_does_not_retry_permanent_client_error(monkeypatch):
     assert calls == 1
 
 
-def test_fetch_json_sends_proxy_key_only_to_configured_forecast_proxy(monkeypatch):
+def test_fetch_json_sends_proxy_key_only_to_configured_forecast_proxy(database, monkeypatch):
     settings = Settings(
         forecast_url="https://weather-proxy.example.workers.dev/v1/forecast",
         forecast_proxy_key="test-proxy-key",
@@ -135,6 +138,90 @@ def test_fetch_json_sends_proxy_key_only_to_configured_forecast_proxy(monkeypatc
         (forecast, {"X-WeatherIQ-Proxy-Key": "test-proxy-key"}),
         (archive, {}),
     ]
+
+
+def test_fetch_json_persists_forecast_responses_and_reuses_them(database, monkeypatch):
+    from app.db.models import WeatherCache
+
+    url = "https://api.open-meteo.com/v1/forecast?latitude=1&longitude=2"
+    calls = []
+
+    class Client:
+        def get(self, request_url, **_kwargs):
+            calls.append(request_url)
+            return httpx.Response(
+                200,
+                json={"current": {"temperature_2m": 25}},
+                request=httpx.Request("GET", request_url),
+            )
+
+    first = fetch_json(url, ttl=timedelta(minutes=30), client=Client())
+    second = fetch_json(url, ttl=timedelta(minutes=30), client=Client())
+
+    stored = database.query(WeatherCache).one()
+    assert first == second == {"current": {"temperature_2m": 25}}
+    assert first.fetched_at.replace(tzinfo=None) == stored.updated_at
+    assert calls == [url]
+
+
+def test_simultaneous_identical_forecast_requests_share_upstream_call(database):
+    url = "https://api.open-meteo.com/v1/forecast?latitude=1&longitude=2"
+    calls = []
+    request_started = Event()
+
+    class Client:
+        def get(self, request_url, **_kwargs):
+            calls.append(request_url)
+            request_started.set()
+            sleep(0.05)
+            return httpx.Response(
+                200,
+                json={"current": {"temperature_2m": 25}},
+                request=httpx.Request("GET", request_url),
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [
+            pool.submit(fetch_json, url, ttl=timedelta(minutes=30), client=Client())
+            for _ in range(2)
+        ]
+        assert request_started.wait(timeout=1)
+        results = [request.result(timeout=2) for request in requests]
+
+    assert results[0] == results[1] == {"current": {"temperature_2m": 25}}
+    assert calls == [url]
+
+
+def test_fetch_json_uses_persistent_forecast_cache_after_rate_limit(database, monkeypatch):
+    from app.db.models import WeatherCache
+    from app.services.open_meteo import _database_cache_key
+
+    url = "https://api.open-meteo.com/v1/forecast?latitude=1&longitude=2"
+    stale = {"current": {"temperature_2m": 25}}
+    fetched_at = datetime.now(timezone.utc) - timedelta(hours=2)
+    database.add(
+        WeatherCache(
+            cache_key=_database_cache_key(url),
+            weather_data=stale,
+            updated_at=fetched_at,
+        )
+    )
+    database.commit()
+
+    class Client:
+        def get(self, request_url, **_kwargs):
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "3"},
+                request=httpx.Request("GET", request_url),
+            )
+
+    monkeypatch.setattr("app.services.open_meteo.time.sleep", lambda *_args: None)
+
+    result = fetch_json(url, ttl=timedelta(minutes=30), client=Client())
+
+    assert result == stale
+    assert result.fetched_at == fetched_at
 
 
 def test_observation_upsert_is_idempotent(database):

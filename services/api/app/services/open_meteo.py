@@ -5,6 +5,7 @@ import json
 import logging
 import random
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -12,8 +13,11 @@ from threading import Lock
 from urllib.parse import urlencode, urlsplit
 
 import httpx
+from sqlalchemy import text
 
 from app.core.config import get_settings
+from app.db import session as db_session
+from app.db.models import WeatherCache
 from app.services.quality import clean_code, clean_value
 
 logger = logging.getLogger(__name__)
@@ -79,8 +83,94 @@ PREVIOUS_HOURLY = [
 ]
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 MAX_RETRY_ATTEMPTS = 4
-_IN_FLIGHT_LOCKS: dict[str, Lock] = {}
-_IN_FLIGHT_LOCKS_GUARD = Lock()
+_UPSTREAM_LOCK = Lock()
+_POSTGRES_UPSTREAM_LOCK_ID = 80492173
+
+
+class CachedPayload(dict):
+    def __init__(self, body: dict, fetched_at: datetime):
+        super().__init__(body)
+        self.fetched_at = fetched_at
+
+
+def _uses_persistent_cache(url: str) -> bool:
+    configured = urlsplit(get_settings().forecast_url)
+    requested = urlsplit(url)
+    return (configured.scheme, configured.netloc, configured.path) == (
+        requested.scheme,
+        requested.netloc,
+        requested.path,
+    )
+
+
+def _database_cache_key(url: str) -> str:
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+def _read_database_cache(url: str, ttl: timedelta | None) -> CachedPayload | None:
+    if db_session.SessionLocal is None:
+        db_session.init_database()
+    assert db_session.SessionLocal is not None
+    session = db_session.SessionLocal()
+    try:
+        cached = session.get(WeatherCache, _database_cache_key(url))
+        if cached is None:
+            return None
+        fetched_at = cached.updated_at
+        if fetched_at.tzinfo is None:
+            fetched_at = fetched_at.replace(tzinfo=timezone.utc)
+        if ttl is not None and datetime.now(timezone.utc) - fetched_at > ttl:
+            return None
+        return CachedPayload(cached.weather_data, fetched_at)
+    finally:
+        session.close()
+
+
+def _write_database_cache(url: str, body: dict, fetched_at: datetime) -> None:
+    if db_session.SessionLocal is None:
+        db_session.init_database()
+    assert db_session.SessionLocal is not None
+    session = db_session.SessionLocal()
+    try:
+        key = _database_cache_key(url)
+        cached = session.get(WeatherCache, key)
+        if cached is None:
+            cached = WeatherCache(cache_key=key, weather_data=body, updated_at=fetched_at)
+            session.add(cached)
+        else:
+            cached.weather_data = body
+            cached.updated_at = fetched_at
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+@contextmanager
+def _upstream_slot():
+    with _UPSTREAM_LOCK:
+        engine = db_session.engine
+        if engine is None or engine.dialect.name != "postgresql":
+            yield
+            return
+
+        with engine.connect() as connection:
+            connection.execute(
+                text("SELECT pg_advisory_lock(:lock_id)"),
+                {"lock_id": _POSTGRES_UPSTREAM_LOCK_ID},
+            )
+            try:
+                yield
+            finally:
+                unlocked = connection.execute(
+                    text("SELECT pg_advisory_unlock(:lock_id)"),
+                    {"lock_id": _POSTGRES_UPSTREAM_LOCK_ID},
+                ).scalar_one()
+                if not unlocked:
+                    raise RuntimeError("Could not release the Open-Meteo request lock.")
+                connection.commit()
 
 
 def _retry_delay(retry_after: str | None, attempt: int, status_code: int) -> float:
@@ -171,15 +261,24 @@ def _write_cache(url: str, body: dict) -> None:
 
 
 def fetch_json(url: str, *, ttl: timedelta, client: httpx.Client | None = None) -> dict:
-    cached = _read_cache(url, ttl)
-    if cached is not None:
-        return cached
-    with _IN_FLIGHT_LOCKS_GUARD:
-        in_flight = _IN_FLIGHT_LOCKS.setdefault(url, Lock())
-    with in_flight:
-        cached = _read_cache(url, ttl)
+    persistent_cache = _uses_persistent_cache(url)
+    if persistent_cache:
+        cached = _read_database_cache(url, ttl)
         if cached is not None:
             return cached
+    else:
+        cached_body = _read_cache(url, ttl)
+        if cached_body is not None:
+            return cached_body
+    with _upstream_slot():
+        if persistent_cache:
+            cached = _read_database_cache(url, ttl)
+            if cached is not None:
+                return cached
+        else:
+            cached_body = _read_cache(url, ttl)
+            if cached_body is not None:
+                return cached_body
         settings = get_settings()
         owns_client = client is None
         http = client or httpx.Client(timeout=settings.request_timeout_seconds)
@@ -216,12 +315,20 @@ def fetch_json(url: str, *, ttl: timedelta, client: httpx.Client | None = None) 
                 body = response.json()
                 if body.get("error"):
                     raise RuntimeError(body.get("reason") or "The weather service returned an error.")
+                fetched_at = datetime.now(timezone.utc)
+                if persistent_cache:
+                    _write_database_cache(url, body, fetched_at)
+                    return CachedPayload(body, fetched_at)
                 _write_cache(url, body)
                 return body
         finally:
             if owns_client:
                 http.close()
-        stale = _read_stale_cache(url)
+        stale = _read_database_cache(url, None) if persistent_cache else None
+        if stale is None and not persistent_cache:
+            stale_body = _read_stale_cache(url)
+            if stale_body is not None:
+                stale = stale_body
         if stale is not None:
             logger.warning("open_meteo_stale_cache_used url=%s error=%s", url.split("?", 1)[0], last_error)
             return stale
