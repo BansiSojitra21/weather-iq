@@ -247,6 +247,7 @@ def ingest_location(
                 forecast_url(location.latitude, location.longitude),
                 ttl=timedelta(minutes=settings.cache_ttl_minutes),
             )
+            retrieved_at = getattr(payload, "fetched_at", retrieved_at)
             count = 0
             if "current" in selected:
                 current = parse_current(payload)

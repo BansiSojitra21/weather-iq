@@ -177,9 +177,19 @@ def current_payload(session: Session, location: Location, units: str) -> dict:
     )
     age = None
     stale = None
+    cache_state = None
     if retrieved_at is not None:
         age = int((datetime.now(timezone.utc) - retrieved_at).total_seconds())
-        stale = age > 3 * 3600
+        stale = age > 30 * 60
+        if age > 6 * 60 * 60:
+            cache_state = "stale"
+        elif age > 60 * 60:
+            cache_state = "warning"
+        elif age > 30 * 60:
+            cache_state = "refreshing"
+        else:
+            cache_state = "fresh"
+    warning = cache_state in {"warning", "stale"}
     return {
         "location": location_out(location),
         "units": units,
@@ -190,7 +200,13 @@ def current_payload(session: Session, location: Location, units: str) -> dict:
         "daily": daily[:7],
         "recent_alerts": [alert_out(item, names.get(item.location_id)) for item in alerts],
         "recent_anomalies": [anomaly_out(item, names.get(item.location_id)) for item in anomalies],
-        "freshness": {"retrieved_at": isoformat(retrieved_at), "age_seconds": age, "stale": stale},
+        "freshness": {
+            "retrieved_at": isoformat(retrieved_at),
+            "age_seconds": age,
+            "stale": stale,
+            "warning": warning,
+            "state": cache_state,
+        },
         "attribution": ATTRIBUTION,
         "disclaimer": DISCLAIMER,
     }
