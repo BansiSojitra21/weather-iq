@@ -34,7 +34,8 @@ jobs:
           import json
           import os
           import time
-          from datetime import datetime
+          from datetime import datetime, timezone
+          from email.utils import parsedate_to_datetime
           from zoneinfo import ZoneInfo
           import urllib.error
           import urllib.request
@@ -46,10 +47,59 @@ jobs:
               "X-API-Key": os.environ["WEATHERIQ_API_KEY"],
           }
 
+          MAX_GET_429_RETRIES = 3
+          MAX_RETRY_DELAY_SECONDS = 600
+
+          def retry_after_seconds(value, retry_number):
+              if value:
+                  try:
+                      return max(0, float(value))
+                  except ValueError:
+                      try:
+                          retry_at = parsedate_to_datetime(value)
+                          if retry_at.tzinfo is None:
+                              retry_at = retry_at.replace(tzinfo=timezone.utc)
+                          return max(
+                              0,
+                              (retry_at - datetime.now(timezone.utc)).total_seconds(),
+                          )
+                      except (TypeError, ValueError, OverflowError):
+                          pass
+              return min(2 ** retry_number, 30)
+
           def request_json(url, *, data=None):
-              request = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
-              with urllib.request.urlopen(request, timeout=180) as response:
-                  return json.load(response)
+              method = "POST" if data else "GET"
+              request = urllib.request.Request(url, data=data, headers=headers, method=method)
+              retries = 0
+              while True:
+                  try:
+                      with urllib.request.urlopen(request, timeout=180) as response:
+                          return json.load(response)
+                  except urllib.error.HTTPError as error:
+                      if (
+                          method != "GET"
+                          or error.code != 429
+                          or retries >= MAX_GET_429_RETRIES
+                      ):
+                          raise
+                      retries += 1
+                      delay = retry_after_seconds(
+                          error.headers.get("Retry-After"), retries
+                      )
+                      if delay > MAX_RETRY_DELAY_SECONDS:
+                          print(
+                              "::warning::GET request returned HTTP 429 with "
+                              f"Retry-After {delay:.0f}s; not retrying beyond the "
+                              f"{MAX_RETRY_DELAY_SECONDS}s wait limit."
+                          )
+                          raise
+                      print(
+                          "::warning::GET request returned HTTP 429; "
+                          f"retrying in {delay:.0f}s "
+                          f"({retries}/{MAX_GET_429_RETRIES})."
+                      )
+                      error.close()
+                      time.sleep(delay)
 
           def refreshed_today_after_six(location, payload):
               zone = ZoneInfo(location.get("timezone") or "UTC")
@@ -76,7 +126,11 @@ jobs:
               locations = request_json(f"{base_url}/locations").get("items")
           except urllib.error.HTTPError as error:
               body = error.read().decode("utf-8", errors="replace")
-              raise SystemExit(f"Could not list locations (HTTP {error.code}): {body}") from error
+              retry_after = error.headers.get("Retry-After")
+              retry_message = f", Retry-After: {retry_after}" if retry_after else ""
+              raise SystemExit(
+                  f"Could not list locations (HTTP {error.code}{retry_message}): {body}"
+              ) from error
           except (urllib.error.URLError, TimeoutError) as error:
               raise SystemExit(f"Could not reach the weather API to list locations: {error}") from error
 
@@ -121,12 +175,20 @@ jobs:
                   print(f"Processed {location.get('name', location_id)}: {json.dumps(result)}")
               except urllib.error.HTTPError as error:
                   body = error.read().decode("utf-8", errors="replace")
-                  failures.append((location_id, "request", f"HTTP {error.code}: {body}"))
+                  retry_after = error.headers.get("Retry-After")
+                  retry_message = f" (Retry-After: {retry_after})" if retry_after else ""
+                  failures.append(
+                      (
+                          location_id,
+                          "request",
+                          f"HTTP {error.code}: {body}{retry_message}",
+                      )
+                  )
                   rate_limited = error.code == 429
               except (urllib.error.URLError, TimeoutError, ValueError) as error:
                   failures.append((location_id, "request", str(error)))
               if rate_limited:
-                  print("::warning::Weather provider rate limit reached; stopping to avoid retrying every remaining city.")
+                  print("::warning::HTTP 429 rate limit reached; stopping to avoid retrying every remaining city.")
                   break
               time.sleep(2)
 
