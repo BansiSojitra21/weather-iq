@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { DashboardProvider, useDashboard } from "@/components/dashboard-context";
 import { AlertNotificationWatcher, NotificationCenter } from "@/components/notification-center";
+import { RefreshAllWeatherButton } from "@/components/refresh-all-weather-button";
 import { SelectionDropdown } from "@/components/selection-dropdown";
 import { WeatherLogo } from "@/components/weather-logo";
 import { Button } from "@/components/ui";
@@ -161,7 +162,10 @@ function Shell({ children }: { children: ReactNode }) {
           ) : null}
         </div>
       </header>
-      <main className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-4 px-4 py-4 [&>*]:min-w-0 [&>*]:max-w-full">{children}</main>
+      <main className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-4 px-4 py-4 [&>*]:min-w-0 [&>*]:max-w-full">
+        <RefreshAllWeatherButton />
+        {children}
+      </main>
     </div>
   );
 }
