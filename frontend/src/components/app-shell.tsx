@@ -69,6 +69,7 @@ function Shell({ children }: { children: ReactNode }) {
             {renderNavLinks()}
           </nav>
           <div className="hidden min-w-0 items-center gap-2 lg:col-start-3 lg:row-start-1 lg:flex lg:justify-self-end md:hidden">
+            <RefreshAllWeatherButton compact />
             <SelectionDropdown
               label="Location"
               value={String(locationId ?? "")}
@@ -106,6 +107,7 @@ function Shell({ children }: { children: ReactNode }) {
           </Button>
           {/* Tablet‑only controls (visible on md, hidden on lg) */}
           <div className="hidden md:flex lg:hidden items-center gap-2 col-start-2 row-start-1 justify-self-end">
+            <RefreshAllWeatherButton compact />
             <SelectionDropdown
               label="Location"
               value={String(locationId ?? "")}
@@ -134,6 +136,9 @@ function Shell({ children }: { children: ReactNode }) {
               <nav aria-label="Primary" className="grid grid-cols-2 gap-1">
                 {renderNavLinks(true)}
               </nav>
+              <div className="flex justify-end md:hidden">
+                <RefreshAllWeatherButton />
+              </div>
               <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-t border-border pt-3 md:hidden">
                 <SelectionDropdown
                   label="Location"
@@ -163,7 +168,6 @@ function Shell({ children }: { children: ReactNode }) {
         </div>
       </header>
       <main className="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-4 px-4 py-4 [&>*]:min-w-0 [&>*]:max-w-full">
-        <RefreshAllWeatherButton />
         {children}
       </main>
     </div>

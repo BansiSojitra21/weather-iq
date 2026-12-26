@@ -33,6 +33,20 @@ function renderButton() {
   );
 }
 
+function createDeferredResponse() {
+  let resolveResponse: ((response: Response) => void) | undefined;
+  const promise = new Promise<Response>((resolve) => {
+    resolveResponse = resolve;
+  });
+  return {
+    promise,
+    resolve(response: Response) {
+      if (!resolveResponse) throw new Error("Deferred response was not initialized.");
+      resolveResponse(response);
+    },
+  };
+}
+
 beforeEach(() => {
   refreshMock.mockClear();
   vi.mocked(useDashboard).mockReturnValue({
@@ -68,6 +82,10 @@ describe("RefreshAllWeatherButton", () => {
     await user.click(screen.getByRole("button", { name: "Refresh all weather" }));
 
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Refresh complete: 1 updated, 1 already fresh, 0 failed."));
+    const report = screen.getByRole("region", { name: "Weather refresh report" });
+    expect(report).toHaveTextContent(/Ahmedabad\s*Updated/);
+    expect(report).toHaveTextContent(/Mumbai\s*Already fresh/);
+    expect(report).toHaveTextContent("Snapshot is already fresh.");
     const postCalls = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
     expect(postCalls).toHaveLength(2);
     expect(postCalls[0]?.[1]).toMatchObject({
@@ -92,7 +110,59 @@ describe("RefreshAllWeatherButton", () => {
     await user.click(screen.getByRole("button", { name: "Refresh all weather" }));
 
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Stopped after 1 of 2 cities because the API rate-limited requests."));
+    expect(screen.getByRole("region", { name: "Weather refresh report" })).toHaveTextContent(
+      /Mumbai\s*Not attempted\s*Not attempted because the API rate-limited the refresh\./,
+    );
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
     expect(refreshMock).toHaveBeenCalledOnce();
+  });
+
+  it("shows server error details and continues refreshing other cities", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: "Weather provider timed out for this location." }), { status: 500 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runs: [{ location_id: 14, kinds: { current: 1, forecast: 24 } }] }), { status: 200 }),
+      )
+      .mockResolvedValue(new Response(JSON.stringify({ items: locations }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+
+    renderButton();
+    await user.click(screen.getByRole("button", { name: "Refresh all weather" }));
+
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Refresh complete: 1 updated, 0 already fresh, 1 failed."));
+    const report = screen.getByRole("region", { name: "Weather refresh report" });
+    expect(report).toHaveTextContent(/Ahmedabad\s*Failed/);
+    expect(report).toHaveTextContent("Weather provider timed out for this location.");
+    expect(report).toHaveTextContent(/Mumbai\s*Updated/);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
+  });
+
+  it("shows a colored, accessible progress value without a visible city counter", async () => {
+    const firstResponse = createDeferredResponse();
+    const secondResponse = createDeferredResponse();
+    const fetchMock = vi.fn()
+      .mockReturnValueOnce(firstResponse.promise)
+      .mockReturnValueOnce(secondResponse.promise)
+      .mockResolvedValue(new Response(JSON.stringify({ items: locations }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+
+    renderButton();
+    await user.click(screen.getByRole("button", { name: "Refresh all weather" }));
+
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getByRole("button")).not.toHaveTextContent(/\(\d+\/\d+\)/);
+    firstResponse.resolve(
+      new Response(JSON.stringify({ runs: [{ location_id: 1, kinds: { current: 1, forecast: 24 } }] }), { status: 200 }),
+    );
+    await waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50"));
+
+    secondResponse.resolve(
+      new Response(JSON.stringify({ runs: [{ location_id: 14, kinds: { current: 1, forecast: 24 } }] }), { status: 200 }),
+    );
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Refresh complete: 2 updated, 0 already fresh, 0 failed."));
   });
 });

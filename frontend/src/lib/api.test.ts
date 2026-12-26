@@ -22,4 +22,35 @@ describe("api", () => {
       retryAfterMs: 5000,
     } satisfies Partial<ApiError>);
   });
+
+  it("includes API-provided details for failed requests", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ detail: "Weather provider timed out for this location." }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+
+    await expect(api("ingestion/run")).rejects.toMatchObject({
+      message: "Weather provider timed out for this location.",
+      status: 500,
+    } satisfies Partial<ApiError>);
+  });
+
+  it("preserves readable plain-text server errors", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response("Database connection reset by peer", { status: 500 }),
+      ),
+    );
+
+    await expect(api("ingestion/run")).rejects.toMatchObject({
+      message: "Database connection reset by peer",
+      status: 500,
+    } satisfies Partial<ApiError>);
+  });
 });

@@ -81,7 +81,7 @@ The Next.js server uses `API_INTERNAL_BASE_URL` for the FastAPI base URL, includ
 
 The selected city is saved in each browser's local storage, so different browsers can show different cities on the same deployment. The dashboard checks its selected city's current weather every 30 minutes while open, and the API refreshes a snapshot when it is older than `WEATHERIQ_CACHE_TTL_MINUTES` (30 minutes by default).
 
-The **Refresh all weather** control attempts to update current conditions and forecasts for every configured location, showing progress as it works. Locations with fresh snapshots are skipped, processing stops if the API returns HTTP 429, and the current page is refreshed when processing finishes.
+The **Refresh all weather** control attempts to update current conditions and forecasts for every configured location, showing a colored progress fill as it works. Its report lists each city's result and any returned error details; locations with fresh snapshots are marked as already fresh, and cities skipped after an HTTP 429 are identified as not attempted. The current page is refreshed when processing finishes.
 
 The GitHub Actions workflow at `.github/workflows/daily-weather-refresh.yml` requests a current-weather and forecast refresh for each configured location once daily at 06:00 India time. The workflow uses a non-cancelling concurrency group and the API skips locations whose database snapshot is already fresh. Per-location requests avoid timing out while refreshing the whole catalog in one API call. The API honors numeric and HTTP-date `Retry-After` headers and uses bounded exponential backoff with jitter; it stops a workflow after a rate limit rather than continuing to send requests for every city.
 

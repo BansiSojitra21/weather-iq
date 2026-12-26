@@ -33,10 +33,24 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     let message = `Request failed (${response.status})`;
     if (text) {
       try {
-        const payload = JSON.parse(text) as { error?: { message?: string } };
-        message = payload.error?.message || message;
+        const payload = JSON.parse(text) as {
+          error?: { message?: string } | string;
+          detail?: { message?: string } | string;
+          message?: string;
+        };
+        const errorMessage = typeof payload.error === "string" ? payload.error : payload.error?.message;
+        const detailMessage = typeof payload.detail === "string"
+          ? payload.detail
+          : payload.detail && typeof payload.detail === "object"
+            ? payload.detail.message
+            : undefined;
+        message = errorMessage || detailMessage || payload.message || message;
       } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
+        const plainText = text.trim();
+        if (plainText && !plainText.startsWith("<")) {
+          message = plainText.slice(0, 300);
+        }
       }
     }
     throw new ApiError(message, response.status, parseRetryAfter(response.headers.get("Retry-After")));
