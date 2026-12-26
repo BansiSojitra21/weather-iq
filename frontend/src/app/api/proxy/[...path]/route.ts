@@ -54,16 +54,31 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
       cache: cacheable ? undefined : "no-store",
     });
     const body = await response.text();
+    const rateLimitChallenge =
+      response.status === 429 && /<(?:!doctype\s+html|html)\b/i.test(body);
+    const responseBody = rateLimitChallenge
+      ? JSON.stringify({
+          error: {
+            code: "upstream_rate_limited",
+            message:
+              "The API service returned an HTML rate-limit challenge. In Render, set the frontend API_INTERNAL_BASE_URL to the API service's private URL in the same region, including /api/v1.",
+            details: null,
+          },
+        })
+      : body;
     const cacheControl = `public, max-age=${revalidateSeconds}, s-maxage=${revalidateSeconds}, stale-while-revalidate=86400`;
+    const shouldCacheResponse = cacheable && response.status === 200;
     const responseHeaders = new Headers({
-      "content-type": response.headers.get("content-type") || "application/json",
-      "cache-control": cacheable ? cacheControl : "no-store",
-      "cdn-cache-control": cacheable ? cacheControl : "no-store",
-      "vercel-cdn-cache-control": cacheable ? cacheControl : "no-store",
+      "content-type": rateLimitChallenge
+        ? "application/json"
+        : response.headers.get("content-type") || "application/json",
+      "cache-control": shouldCacheResponse ? cacheControl : "no-store",
+      "cdn-cache-control": shouldCacheResponse ? cacheControl : "no-store",
+      "vercel-cdn-cache-control": shouldCacheResponse ? cacheControl : "no-store",
     });
     const retryAfter = response.headers.get("retry-after");
     if (retryAfter) responseHeaders.set("retry-after", retryAfter);
-    return new NextResponse(body, {
+    return new NextResponse(responseBody, {
       status: response.status,
       headers: responseHeaders,
     });

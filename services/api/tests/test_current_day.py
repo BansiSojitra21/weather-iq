@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.db.models import CurrentCondition, ForecastRun, ForecastValue, Location, WeatherObservation
-from app.services.ingestion import catch_up_daily_history
+from app.services.ingestion import catch_up_daily_history, ingest_location
 from app.services.seed import seed_defaults
 
 
@@ -227,3 +227,71 @@ def test_daily_history_catches_up_through_yesterday(database, monkeypatch):
     assert stored.observed_at.date().isoformat() == yesterday.isoformat()
     assert stored.temperature_c == 33.0
     assert catch_up_daily_history(database, location) == 0
+
+
+def test_current_forecast_ingestion_catches_up_history_before_fresh_snapshot_skip(database, monkeypatch):
+    seed_defaults(database)
+    location = database.query(Location).filter_by(name="Mumbai").one()
+    yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+    latest_day = yesterday - timedelta(days=1)
+    database.add(
+        WeatherObservation(
+            location_id=location.id,
+            observed_at=datetime(latest_day.year, latest_day.month, latest_day.day, tzinfo=timezone.utc),
+            granularity="daily",
+            temperature_c=31.0,
+            provider="open-meteo",
+            retrieved_at=datetime(latest_day.year, latest_day.month, latest_day.day, tzinfo=timezone.utc),
+        )
+    )
+    database.commit()
+    monkeypatch.setattr("app.services.ingestion.current_snapshot_state", lambda *_args: (True, False))
+    monkeypatch.setattr(
+        "app.services.ingestion.fetch_json",
+        lambda *_args, **_kwargs: {
+            "daily": {
+                "time": [yesterday.isoformat()],
+                "temperature_2m_mean": [33.0],
+                "temperature_2m_max": [36.0],
+                "temperature_2m_min": [25.0],
+            }
+        },
+    )
+
+    result = ingest_location(database, location, kinds={"current", "forecast"})
+
+    assert result["kinds"] == {"history_catch_up": 1, "skipped": "fresh_snapshot"}
+    assert result["records"] == 1
+    assert (
+        database.query(WeatherObservation)
+        .filter_by(location_id=location.id, granularity="daily")
+        .count()
+        == 2
+    )
+
+
+def test_history_catch_up_failure_does_not_block_current_forecast_ingestion(database, monkeypatch):
+    seed_defaults(database)
+    location = database.query(Location).filter_by(name="Mumbai").one()
+    latest_day = datetime.now(timezone.utc).date() - timedelta(days=2)
+    database.add(
+        WeatherObservation(
+            location_id=location.id,
+            observed_at=datetime(latest_day.year, latest_day.month, latest_day.day, tzinfo=timezone.utc),
+            granularity="daily",
+            temperature_c=31.0,
+            provider="open-meteo",
+            retrieved_at=datetime(latest_day.year, latest_day.month, latest_day.day, tzinfo=timezone.utc),
+        )
+    )
+    database.commit()
+    monkeypatch.setattr("app.services.ingestion.current_snapshot_state", lambda *_args: (True, False))
+
+    def fail_fetch(*_args, **_kwargs):
+        raise RuntimeError("Archive temporarily unavailable.")
+
+    monkeypatch.setattr("app.services.ingestion.fetch_json", fail_fetch)
+    result = ingest_location(database, location, kinds={"current", "forecast"})
+
+    assert result["kinds"]["history_catch_up"] == {"error": "Archive temporarily unavailable."}
+    assert result["kinds"]["skipped"] == "fresh_snapshot"

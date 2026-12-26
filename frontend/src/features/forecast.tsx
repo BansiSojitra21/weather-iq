@@ -93,6 +93,7 @@ export function ForecastPage() {
   const temperature = useQuery({
     queryKey: ["predict-temperature", locationId, units],
     enabled: locationId != null,
+    staleTime: 0,
     queryFn: async () => {
       const res = await api<TemperatureResponse>("predictions/temperature", {
         method: "POST",

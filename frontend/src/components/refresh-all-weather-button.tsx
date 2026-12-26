@@ -3,7 +3,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useDashboard } from "@/components/dashboard-context";
 import { Button } from "@/components/ui";
 import { ApiError, api } from "@/lib/api";
@@ -35,6 +35,28 @@ export function RefreshAllWeatherButton({ compact = false }: { compact?: boolean
   const [status, setStatus] = useState("");
   const [report, setReport] = useState<RefreshResult[]>([]);
   const [reportOpen, setReportOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!reportOpen) return;
+
+    function dismissReport(event: PointerEvent) {
+      if (event.target instanceof Node && !containerRef.current?.contains(event.target)) {
+        setReportOpen(false);
+      }
+    }
+
+    function dismissReportOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setReportOpen(false);
+    }
+
+    document.addEventListener("pointerdown", dismissReport);
+    document.addEventListener("keydown", dismissReportOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", dismissReport);
+      document.removeEventListener("keydown", dismissReportOnEscape);
+    };
+  }, [reportOpen]);
 
   async function refreshAll() {
     if (refreshing || locations.length === 0) return;
@@ -68,28 +90,32 @@ export function RefreshAllWeatherButton({ compact = false }: { compact?: boolean
               outcome: "failed",
               detail: "API returned no refresh result.",
             };
-          } else if (run.kinds.skipped === "fresh_snapshot") {
-            result = {
-              locationId: location.id,
-              locationName: location.name,
-              outcome: "already-fresh",
-              detail: "Snapshot is already fresh.",
-            };
           } else {
-            const kindErrors: string[] = [];
-            for (const [kind, kindResult] of Object.entries(run.kinds)) {
-              if (typeof kindResult === "object" && kindResult !== null) {
-                kindErrors.push(`${kind}: ${kindResult.error}`);
-              }
+            const kindErrors = Object.entries(run.kinds).flatMap(([kind, kindResult]) =>
+              typeof kindResult === "object" && kindResult !== null
+                ? [`${kind}: ${kindResult.error}`]
+                : [],
+            );
+            if (kindErrors.length > 0) {
+              result = {
+                locationId: location.id,
+                locationName: location.name,
+                outcome: "failed",
+                detail: kindErrors.join(", "),
+              };
+            } else if (run.kinds.skipped === "fresh_snapshot") {
+              const historyCount = run.kinds.history_catch_up;
+              result = {
+                locationId: location.id,
+                locationName: location.name,
+                outcome: "already-fresh",
+                detail: typeof historyCount === "number" && historyCount > 0
+                  ? `Current snapshot is already fresh; added ${historyCount} daily history records.`
+                  : "Snapshot is already fresh.",
+              };
+            } else {
+              result = { locationId: location.id, locationName: location.name, outcome: "updated" };
             }
-            result = kindErrors.length > 0
-              ? {
-                  locationId: location.id,
-                  locationName: location.name,
-                  outcome: "failed",
-                  detail: kindErrors.join(", "),
-                }
-              : { locationId: location.id, locationName: location.name, outcome: "updated" };
           }
         } catch (error) {
           result = {
@@ -145,7 +171,7 @@ export function RefreshAllWeatherButton({ compact = false }: { compact?: boolean
   }
 
   return (
-    <div className="relative inline-flex items-center">
+    <div ref={containerRef} className="relative inline-flex items-center">
       <Button
         type="button"
         variant="secondary"
@@ -156,28 +182,34 @@ export function RefreshAllWeatherButton({ compact = false }: { compact?: boolean
         aria-busy={refreshing}
         title={status || "Refresh current weather and forecasts for all cities"}
       >
-        {refreshing ? (
+        {refreshing || reportOpen ? (
           <span
-            aria-hidden
-            className="pointer-events-none absolute inset-y-0 left-0 bg-accent/20 transition-[width] duration-500"
-            style={{ width: `${progress}%` }}
-          />
+            role="progressbar"
+            aria-label="Refreshing weather for all cities"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progress}
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-1 overflow-hidden bg-blue-100"
+          >
+            <span
+              data-progress-fill
+              aria-hidden
+              className="absolute inset-y-0 left-0 bg-blue-600/50 transition-[width] duration-500"
+              style={{ width: `${progress}%` }}
+            />
+            {refreshing ? (
+              <span
+                aria-hidden
+                className="weather-refresh-progress-active absolute inset-y-0 left-0 w-1/4 bg-blue-600"
+              />
+            ) : null}
+          </span>
         ) : null}
         <span className="relative inline-flex items-center gap-2">
           <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} aria-hidden />
           {refreshing ? "Refreshing…" : compact ? "Refresh" : "Refresh all weather"}
         </span>
       </Button>
-      {refreshing ? (
-        <span
-          role="progressbar"
-          aria-label="Refreshing weather for all cities"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={progress}
-          className="sr-only"
-        />
-      ) : null}
       {reportOpen && report.length > 0 ? (
         <section
           role="region"

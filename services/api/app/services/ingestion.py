@@ -188,18 +188,28 @@ def ingest_location(
 ) -> dict:
     settings = get_settings()
     selected = kinds or {"history", "hourly", "current", "forecast", "previous_runs"}
-    if selected & {"current", "forecast"}:
-        _, needs_refresh = current_snapshot_state(session, location)
-        if not needs_refresh:
-            logger.info("ingestion_skipped_fresh location_id=%s", location.id)
-            summary = {"location_id": location.id, "records": 0, "kinds": {"skipped": "fresh_snapshot"}}
-            return summary
     history_days = history_days or settings.history_days
     hourly_days = hourly_days or settings.hourly_days
     previous_days = previous_days or settings.previous_run_days
     yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
     summary = {"location_id": location.id, "records": 0, "kinds": {}}
     retrieved_at = datetime.now(timezone.utc)
+
+    if selected & {"current", "forecast"} and "history" not in selected:
+        try:
+            count = catch_up_daily_history(session, location)
+            summary["kinds"]["history_catch_up"] = count
+            summary["records"] += count
+        except Exception as exc:
+            summary["kinds"]["history_catch_up"] = {"error": str(exc)}
+            logger.exception("daily_history_catch_up_failed location_id=%s", location.id)
+
+    if selected & {"current", "forecast"}:
+        _, needs_refresh = current_snapshot_state(session, location)
+        if not needs_refresh:
+            logger.info("ingestion_skipped_fresh location_id=%s", location.id)
+            summary["kinds"]["skipped"] = "fresh_snapshot"
+            return summary
 
     if "history" in selected:
         record = _run(session, location.id, "history")

@@ -126,10 +126,25 @@ body {
   animation: weather-loader-spark 1.4s ease-in-out infinite;
 }
 
+@keyframes weather-refresh-slide {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(300%);
+  }
+}
+
+.weather-refresh-progress-active {
+  animation: weather-refresh-slide 1.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .weather-loader-mark,
   .weather-loader-orbit,
-  .weather-loader-spark {
+  .weather-loader-spark,
+  .weather-refresh-progress-active {
     animation: none;
   }
 }

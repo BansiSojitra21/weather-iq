@@ -97,6 +97,8 @@ describe("RefreshAllWeatherButton", () => {
       body: JSON.stringify({ location_id: 14, kinds: ["current", "forecast"] }),
     });
     expect(refreshMock).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "Close weather refresh report" }));
+    expect(screen.queryByRole("region", { name: "Weather refresh report" })).not.toBeInTheDocument();
   });
 
   it("stops after a rate limit and reports that later cities were not attempted", async () => {
@@ -154,15 +156,40 @@ describe("RefreshAllWeatherButton", () => {
     await user.click(screen.getByRole("button", { name: "Refresh all weather" }));
 
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getByRole("progressbar").querySelector("[data-progress-fill]")).toHaveStyle({ width: "0%" });
+    expect(screen.getByRole("progressbar").querySelector(".weather-refresh-progress-active")).toBeInTheDocument();
     expect(screen.getByRole("button")).not.toHaveTextContent(/\(\d+\/\d+\)/);
     firstResponse.resolve(
       new Response(JSON.stringify({ runs: [{ location_id: 1, kinds: { current: 1, forecast: 24 } }] }), { status: 200 }),
     );
     await waitFor(() => expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50"));
+    expect(screen.getByRole("progressbar").querySelector("[data-progress-fill]")).toHaveStyle({ width: "50%" });
 
     secondResponse.resolve(
       new Response(JSON.stringify({ runs: [{ location_id: 14, kinds: { current: 1, forecast: 24 } }] }), { status: 200 }),
     );
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Refresh complete: 2 updated, 0 already fresh, 0 failed."));
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
+    expect(screen.getByRole("progressbar").querySelector("[data-progress-fill]")).toHaveStyle({ width: "100%" });
+  });
+
+  it("dismisses the report with Escape and when clicking outside", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ runs: [{ location_id: 1, kinds: { current: 1, forecast: 24 } }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ runs: [{ location_id: 14, kinds: { current: 1, forecast: 24 } }] }), { status: 200 }))
+      .mockResolvedValue(new Response(JSON.stringify({ items: locations }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+
+    renderButton();
+    await user.click(screen.getByRole("button", { name: "Refresh all weather" }));
+    await screen.findByRole("region", { name: "Weather refresh report" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("region", { name: "Weather refresh report" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Refresh all weather" }));
+    await screen.findByRole("region", { name: "Weather refresh report" });
+    await user.click(document.body);
+    expect(screen.queryByRole("region", { name: "Weather refresh report" })).not.toBeInTheDocument();
   });
 });

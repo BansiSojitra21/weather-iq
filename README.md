@@ -77,6 +77,8 @@ Backend settings use the `WEATHERIQ_` environment variable prefix. Common settin
 
 The Next.js server uses `API_INTERNAL_BASE_URL` for the FastAPI base URL, including `/api/v1`, and `WEATHERIQ_API_KEY` to authenticate write requests. For deployment, use a persistent database and configure matching API keys in the API and frontend environments. Do not use the local development key in production.
 
+For Render, configure `API_INTERNAL_BASE_URL` on the frontend service with the API service's **Internal URL** from its Connect panel, followed by `/api/v1`. Keep both services in the same Render region so Next.js server-to-API requests use Render's private network instead of the API's public, rate-limited edge.
+
 ## Weather refresh behavior
 
 The selected city is saved in each browser's local storage, so different browsers can show different cities on the same deployment. The dashboard checks its selected city's current weather every 30 minutes while open, and the API refreshes a snapshot when it is older than `WEATHERIQ_CACHE_TTL_MINUTES` (30 minutes by default).
